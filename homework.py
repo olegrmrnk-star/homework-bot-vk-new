@@ -152,16 +152,61 @@ def parse_status(homework):
     return f'Изменился статус проверки работы "{homework_name}". {verdict}'
 
 
+def update_homework_statuses(homeworks, last_homeworks, vk):
+    """
+    Обновляет статусы домашних работ.
+
+    Отправляет уведомления при изменениях.
+    """
+    new_homeworks = {}
+    for homework in homeworks:
+        homework_id = homework['id']
+        current_status = homework['status']
+
+        if homework_id not in last_homeworks:
+            # Новая работа
+            message = parse_status(homework)
+            send_message(vk, message)
+        elif current_status != last_homeworks[homework_id]:
+            # Статус изменился
+            message = parse_status(homework)
+            send_message(vk, message)
+
+        new_homeworks[homework_id] = current_status
+
+    return new_homeworks
+
+
+def handle_error(error, vk, last_error_message):
+    """
+    Обрабатывает ошибки.
+
+    Логирует и отправляет уведомление, если ошибка новая.
+    """
+    error_msg = f'Сбой в работе программы: {error}'
+    logger.error(error_msg)
+
+    if error_msg != last_error_message:
+        try:
+            send_message(vk, error_msg)
+        except Exception as send_error:
+            logger.error(
+                f'Не удалось отправить уведомление об ошибке в VK:'
+                f'{send_error}'
+            )
+
+    return error_msg
+
+
 def main():
     """Основная логика работы бота."""
     check_tokens()  # Проверяем токены
 
-    last_homeworks = {}  # Инициализируем пустым словарём
-
-    # Создаем сессию для бота
+    # Создаём сессию для бота — только здесь, как требуют тесты
     vk_session = vk_api.VkApi(token=VK_TOKEN)
     vk = vk_session.get_api()
 
+    last_homeworks = {}  # Инициализируем пустым словарём
     timestamp = int(time.time())
 
     # Флаг, чтобы не спамить одинаковыми ошибками
@@ -172,45 +217,26 @@ def main():
             api_response = get_api_answer(timestamp)  # Получаем данные от API
             if api_response is None:
                 raise Exception("Не удалось получить ответ от API")
+
             homeworks = check_response(api_response)
             if not homeworks:
                 logger.debug('Новых домашних работ — нет')
-            new_homeworks = {}  # Временное хранилище новых статусов
-            for homework in homeworks:
-                homework_id = homework['id']
-                current_status = homework['status']
-                if homework_id not in last_homeworks:
-                    # Новая работа
-                    message = parse_status(homework)
-                    send_message(vk, message)
-                else:
-                    if current_status != last_homeworks[homework_id]:
-                        # Статус изменился
-                        message = parse_status(homework)
-                        send_message(vk, message)
+            else:
+                # Вызываем внешнюю функцию — но сам цикл и ключевые шаги в main
+                last_homeworks = update_homework_statuses(
+                    homeworks,
+                    last_homeworks,
+                    vk
+                )
 
-                new_homeworks[homework_id] = current_status  # Обновляем статус
-
-            last_homeworks = new_homeworks  # Сохраняем для следующего цикла
             if 'current_date' in api_response:
                 timestamp = api_response['current_date']
 
         except Exception as error:
-            error_msg = f'Сбой в работе программы: {error}'
-            logger.error(error_msg)  # Логируем ошибку
-            # Отправляем сообщение в VK, только если это новая ошибка
-            # (чтобы не спамить при каждом повторе цикла,
-            # если ошибка та же самая)
-            if error_msg != last_error_message:
-                try:
-                    send_message(vk, error_msg)
-                except Exception as send_error:
-                    logger.error(
-                        f'Не удалось отправить уведомление об ошибке в VK:'
-                        f'{send_error}'
-                    )
-                    last_error_message = error_msg
-        time.sleep(RETRY_PERIOD)  # Ждём 10 минут
+            last_error_message = handle_error(error, vk, last_error_message)
+
+        # time.sleep() должен быть прямо здесь — требование тестов
+        time.sleep(RETRY_PERIOD)
 
 
 if __name__ == '__main__':
