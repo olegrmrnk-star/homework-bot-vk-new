@@ -9,6 +9,7 @@ import vk_api
 
 
 from dotenv import load_dotenv
+from http import HTTPStatus
 
 # Загружаем переменные окружения
 load_dotenv()
@@ -27,6 +28,7 @@ VK_TOKEN = os.getenv('VK_TOKEN')
 VK_USER_ID = os.getenv('VK_USER_ID')
 
 RETRY_PERIOD = 600
+RANDOM_ID_MAX = 100000
 ENDPOINT = 'https://practicum.yandex.ru/api/user_api/homework_statuses/'
 HEADERS = {'Authorization': f'OAuth {PRACTICUM_TOKEN}'}
 
@@ -68,7 +70,7 @@ def send_message(vk, message):
         vk.messages.send(
             user_id=VK_USER_ID,
             message=message,
-            random_id=random.randint(0, 100000)
+            random_id=random.randint(0, RANDOM_ID_MAX)
         )
         logger.debug(f"Бот отправил сообщение: {message}")
     except Exception as error:
@@ -84,35 +86,28 @@ def get_api_answer(timestamp):
     try:
         response = requests.get(url, headers=headers, params=params)
 
-        # Ручная проверка статуса — не используем raise_for_status()
-        if response.status_code != 200:
-            logger.critical(
-                f'API вернул код {response.status_code}'
-                f' ожидается 200'
-            )
-            # Не перехватываем здесь: исключение должно дойти до теста
-            raise (
-                f'HTTP {response.status_code}: {response.reason}'
-            )
-
-        return response.json()  # возвращаем ответ как словарь
-
     except requests.RequestException as e:
-        # Сюда попадут только сетевые ошибки (таймаут, DNS, соединение и т. д.)
-        logger.critical(f'Ошибка запроса к API: {e}')
-        return None
+        # Сюда попадут только сетевые ошибки
+        # (таймаут, DNS, соединение и т.д.)
+        raise Exception(f'Ошибка запроса к API: {e}')
+    # Ручная проверка статуса — не используем raise_for_status()
+    if response.status_code != HTTPStatus.OK:
+        # Не перехватываем здесь: исключение должно дойти до теста
+        raise (
+            f'HTTP {response.status_code}: {response.reason}'
+        )
+
+    return response.json()  # возвращаем ответ как словарь
 
 
 def check_response(response):
     """Проверяет, что ответ API содержит ожидаемые данные."""
     if not isinstance(response, dict):
         error_msg = f'Ответ API не является словарем: {type(response)}'
-        logger.error(error_msg)
         raise TypeError(error_msg)
 
     if 'homeworks' not in response:
         error_msg = 'В ответе API отсутствует обязательный ключ "homeworks"'
-        logger.error(error_msg)
         raise TypeError(error_msg)
 
     if not isinstance(response['homeworks'], list):
@@ -120,7 +115,6 @@ def check_response(response):
             f'Значение ключа "homeworks" не является списком: '
             f'{type(response["homeworks"])}'
         )
-        logger.error(error_msg)
         raise TypeError(error_msg)
 
     return response['homeworks']
@@ -134,47 +128,19 @@ def parse_status(homework):
     status = homework.get('status')
 
     if status not in HOMEWORK_VERDICTS:
-        logger.error(f'Неожиданный статус домашней работы: {status}')
         raise ValueError(f'Обнаружен неожиданный статус работы: {status}')
 
     verdict = HOMEWORK_VERDICTS[status]
 
     # Проверяем наличие ключа
     if 'homework_name' not in homework:
-        logger.error('В ответе API отсутствует ключ "homework_name"')
         raise KeyError('В ответе API отсутствует ключ "homework_name"')
 
     homework_name = homework['homework_name']
     if not homework_name:
-        logger.error(f'Значение ключа "homework_name" пустое: {homework_name}')
         raise ValueError('Значение ключа "homework_name" пустое')
 
     return f'Изменился статус проверки работы "{homework_name}". {verdict}'
-
-
-def update_homework_statuses(homeworks, last_homeworks, vk):
-    """
-    Обновляет статусы домашних работ.
-
-    Отправляет уведомления при изменениях.
-    """
-    new_homeworks = {}
-    for homework in homeworks:
-        homework_id = homework['id']
-        current_status = homework['status']
-
-        if homework_id not in last_homeworks:
-            # Новая работа
-            message = parse_status(homework)
-            send_message(vk, message)
-        elif current_status != last_homeworks[homework_id]:
-            # Статус изменился
-            message = parse_status(homework)
-            send_message(vk, message)
-
-        new_homeworks[homework_id] = current_status
-
-    return new_homeworks
 
 
 def handle_error(error, vk, last_error_message):
@@ -201,7 +167,6 @@ def handle_error(error, vk, last_error_message):
 def main():
     """Основная логика работы бота."""
     check_tokens()  # Проверяем токены
-
     # Создаём сессию для бота — только здесь, как требуют тесты
     vk_session = vk_api.VkApi(token=VK_TOKEN)
     vk = vk_session.get_api()
@@ -219,15 +184,27 @@ def main():
                 raise Exception("Не удалось получить ответ от API")
 
             homeworks = check_response(api_response)
+
             if not homeworks:
                 logger.debug('Новых домашних работ — нет')
             else:
-                # Вызываем внешнюю функцию — но сам цикл и ключевые шаги в main
-                last_homeworks = update_homework_statuses(
-                    homeworks,
-                    last_homeworks,
-                    vk
-                )
+                # Берём только самую свежую работу (индекс 0)
+                latest = homeworks[0]
+                homework_id = latest['id']
+                current_status = latest['status']
+
+                # Логика проверки изменений — только для одной работы
+                if homework_id not in last_homeworks:
+                    # Новая работа
+                    message = parse_status(latest)
+                    send_message(vk, message)
+                elif current_status != last_homeworks[homework_id]:
+                    # Статус изменился
+                    message = parse_status(latest)
+                    send_message(vk, message)
+
+                # Обновляем состояние только для самой свежей работы
+                last_homeworks[homework_id] = current_status
 
             if 'current_date' in api_response:
                 timestamp = api_response['current_date']
@@ -236,7 +213,8 @@ def main():
             last_error_message = handle_error(error, vk, last_error_message)
 
         # time.sleep() должен быть прямо здесь — требование тестов
-        time.sleep(RETRY_PERIOD)
+        finally:
+            time.sleep(RETRY_PERIOD)
 
 
 if __name__ == '__main__':
