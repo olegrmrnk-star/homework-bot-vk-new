@@ -123,7 +123,7 @@ def check_response(response):
 def parse_status(homework):
     """
     Извлекает статус домашней работы.
-    И возвращает сообщение для отправки в VK.
+    Возвращает сообщение для отправки в VK.
     """
     status = homework.get('status')
 
